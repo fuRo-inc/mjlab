@@ -20,6 +20,7 @@ def capture_sim(monkeypatch):
   sim.wp_device = SimpleNamespace(is_cuda=True)
   sim._wp_model = object()
   sim._wp_data = object()
+  sim._output_speed = None
   sim._reset_mask_wp = object()
   sim._reset_mask = torch.zeros(2, dtype=torch.bool)
   sim._data_bridge = object()

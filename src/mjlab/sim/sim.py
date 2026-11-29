@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import gc
 import warnings
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal, cast
 
@@ -13,6 +13,7 @@ import warp as wp
 
 from mjlab.entity.variants import VARIANT_DEPENDENT_FIELDS, build_variant_model
 from mjlab.managers.event_manager import RecomputeLevel
+from mjlab.sim.output_speed import OutputSpeedCutoff
 from mjlab.sim.randomization import expand_model_fields
 from mjlab.sim.sim_data import TorchArray, WarpBridge
 from mjlab.utils.nan_guard import NanGuard, NanGuardCfg
@@ -351,6 +352,11 @@ class Simulation:
     self._reset_mask = TorchArray(self._reset_mask_wp)
 
     fields = self.cfg.per_world_fields
+    self._output_speed = OutputSpeedCutoff.from_model(
+      self._mj_model, self.num_envs, self.wp_device
+    )
+    if self._output_speed is not None and "actuator_forcerange" not in fields:
+      fields = (*fields, "actuator_forcerange")
     if fields:
       invalid_fields = [name for name in fields if not hasattr(self._mj_model, name)]
       if invalid_fields:
@@ -391,10 +397,10 @@ class Simulation:
     if self.use_cuda_graph:
       with _suspend_gc(), wp.ScopedDevice(self.wp_device):
         with wp.ScopedCapture() as capture:
-          mjwarp.step(self.wp_model, self.wp_data)
+          self._drive_dynamics(mjwarp.step)
         self.step_graph = capture.graph
         with wp.ScopedCapture() as capture:
-          mjwarp.forward(self.wp_model, self.wp_data)
+          self._drive_dynamics(mjwarp.forward)
         self.forward_graph = capture.graph
         if self.cfg.capture_reset_sense:
           with wp.ScopedCapture() as capture:
@@ -521,12 +527,20 @@ class Simulation:
         graph = self._recompute_graphs[level] = cast(wp.Graph, capture.graph)
       wp.capture_launch(graph)
 
+  def _drive_dynamics(self, dynamics) -> None:
+    cutoff = self._output_speed
+    scope = (
+      nullcontext() if cutoff is None else cutoff.apply(self.wp_model, self.wp_data)
+    )
+    with scope:
+      dynamics(self.wp_model, self.wp_data)
+
   def forward(self) -> None:
     with wp.ScopedDevice(self.wp_device):
       if self.use_cuda_graph and self.forward_graph is not None:
         wp.capture_launch(self.forward_graph)
       else:
-        mjwarp.forward(self.wp_model, self.wp_data)
+        self._drive_dynamics(mjwarp.forward)
 
   def forward_kinematics(self) -> None:
     """Refresh poses and body velocities without collisions or dynamics.
@@ -556,7 +570,7 @@ class Simulation:
         if self.use_cuda_graph and self.step_graph is not None:
           wp.capture_launch(self.step_graph)
         else:
-          mjwarp.step(self.wp_model, self.wp_data)
+          self._drive_dynamics(mjwarp.step)
 
   def reset(self, env_ids: torch.Tensor | None = None) -> None:
     with wp.ScopedDevice(self.wp_device):

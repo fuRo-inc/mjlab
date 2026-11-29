@@ -19,6 +19,9 @@ Changed
 Added
 ^^^^^
 
+- A model can declare per-actuator output speed cutoffs for force-limited hinge
+  drives. The simulator preserves braking and the original force ranges.
+
 - ``Simulation.forward_kinematics`` refreshes poses and body velocities only,
   for callers that run a full ``forward()`` again before reading dynamics.
 
