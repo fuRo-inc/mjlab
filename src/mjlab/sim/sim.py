@@ -180,6 +180,15 @@ class SimulationCfg:
   """Model fields expanded before the first graph capture."""
 
   @property
+  def output_speed_cutoff(self) -> bool:
+    """Enable the output speed drive limit at startup without changing the compiled model."""
+    return getattr(self, "_output_speed_cutoff", True)
+
+  @output_speed_cutoff.setter
+  def output_speed_cutoff(self, enabled: bool) -> None:
+    self._output_speed_cutoff = enabled
+
+  @property
   def capture_reset_sense(self) -> bool:
     """Runtime-only capture hook; excluded from serialized training configs.
 
@@ -357,6 +366,8 @@ class Simulation:
     )
     if self._output_speed is not None and "actuator_forcerange" not in fields:
       fields = (*fields, "actuator_forcerange")
+    if not self.cfg.output_speed_cutoff:
+      self._output_speed = None
     if fields:
       invalid_fields = [name for name in fields if not hasattr(self._mj_model, name)]
       if invalid_fields:
