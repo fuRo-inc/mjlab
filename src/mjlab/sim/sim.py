@@ -361,12 +361,18 @@ class Simulation:
     self._reset_mask = TorchArray(self._reset_mask_wp)
 
     fields = self.cfg.per_world_fields
-    self._output_speed = OutputSpeedCutoff.from_model(
-      self._mj_model, self.num_envs, self.wp_device
+    factory = getattr(self.cfg, "build_drive_limiter", None)
+    self.drive_limiter = (
+      None if factory is None else factory(self._mj_model, self.num_envs, self.wp_device)
     )
+    self._output_speed = self.drive_limiter
+    if self._output_speed is None:
+      self._output_speed = OutputSpeedCutoff.from_model(
+        self._mj_model, self.num_envs, self.wp_device
+      )
     if self._output_speed is not None and "actuator_forcerange" not in fields:
       fields = (*fields, "actuator_forcerange")
-    if not self.cfg.output_speed_cutoff:
+    if self.drive_limiter is None and not self.cfg.output_speed_cutoff:
       self._output_speed = None
     if fields:
       invalid_fields = [name for name in fields if not hasattr(self._mj_model, name)]
@@ -545,6 +551,8 @@ class Simulation:
     )
     with scope:
       dynamics(self.wp_model, self.wp_data)
+      if self.drive_limiter is not None and dynamics is mjwarp.step:
+        self.drive_limiter.record_substep(self.wp_model, self.wp_data)
 
   def forward(self) -> None:
     with wp.ScopedDevice(self.wp_device):
@@ -582,6 +590,8 @@ class Simulation:
           wp.capture_launch(self.step_graph)
         else:
           self._drive_dynamics(mjwarp.step)
+      if self.drive_limiter is not None:
+        self.drive_limiter.completed_substeps += 1
 
   def reset(self, env_ids: torch.Tensor | None = None) -> None:
     with wp.ScopedDevice(self.wp_device):
